@@ -1,0 +1,47 @@
+name: exit
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */5 * * *'
+concurrency:
+  group: exit
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup
+        run: |
+          set -e
+          curl -sL https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip -o x.zip
+          mkdir -p x && unzip -oq x.zip -d x && chmod +x x/xray
+          UUID=$(cat /proc/sys/kernel/random/uuid)
+          echo "uuid=$UUID" >> $GITHUB_ENV
+          printf '{"log":{"loglevel":"warning"},"inbounds":[{"port":8080,"protocol":"vless","settings":{"clients":[{"id":"%s"}],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":"/ws"}}}],"outbounds":[{"protocol":"freedom","settings":{"domainStrategy":"UseIP"}}]}\n' "$UUID" > server.json
+          curl -sL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
+          chmod +x cloudflared
+          ./x/xray run -test -c server.json
+      - name: run
+        run: |
+          ./x/xray run -c server.json > xray.log 2>&1 &
+          nohup ./cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > cf.log 2>&1 &
+          HOST=""
+          for i in $(seq 1 45); do
+            HOST=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
+            [ -n "$HOST" ] && break
+            sleep 2
+          done
+          echo "HOST=$HOST"
+          if [ -z "$HOST" ]; then tail -30 cf.log; exit 1; fi
+          echo "$HOST" > url.txt
+          echo "$uuid" > uuid.txt
+          git config user.name exit
+          git config user.email exit@users.noreply.github.com
+          git add url.txt uuid.txt
+          git commit -m "exit $HOST" || true
+          git push || true
+          sleep 18900
